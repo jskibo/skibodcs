@@ -11,16 +11,28 @@ sequence_file = "sequences/f-16c.json"            # ED's own autostart/autostop 
 # Other jets: airframe_table / controls_file / sequence_file = airframes\\fa-18c.* , sequences\\fa-18c.json , airframes\\ah-64d.* ...
 magvar_east = 0.0            # set per theater; brevity bearings are magnetic
 
-[ollama]
-host = "http://MAC_STUDIO_IP:11434"
-model = "qwen3:30b-a3b"
+[llm]
+# Hybrid: speech stays on this PC; only free-form requests go to the Mac Studio's FAST model under a hard deadline.
+api = "ollama"                          # "ollama" = native :11434 (think off, keep_alive) | "openai" = Studio proxy
+host = "http://192.168.68.190:11434"    # api = "openai" -> "http://192.168.68.190:8787/v1"
+voice_model = "agent-fast"              # free-form radio calls; alias -> inkling-2-mini:26b-a5b-nvfp4 on native Ollama
+generate_model = "general-quality"      # mission/campaign generation; alias -> qwen3.8:27b-mxfp8
+voice_timeout = 2.5                     # seconds; past this the wingman says "unable, say again" (never hangs)
+generate_timeout = 600
+fallback_model = ""                     # optional small model on THIS PC's Ollama, tried only if the Studio misses (e.g. "qwen3:4b")
+fallback_host = "http://127.0.0.1:11434"
+# keep_alive = "30m"                    # how long native Ollama keeps the voice model loaded between calls
+# api_key_env = ""                      # openai only: NAME of an env var holding a key, if the proxy wants one
+# (Old configs with only [ollama] host/model still work: that one model is used for both roles.)
 
-# Speech on the Mac instead of this PC: run  python -m skibodcs.voice.server --tts-model ...  there, then set
-#   [stt] server = "http://MAC_STUDIO_IP:8765"   and   [tts] server = "http://MAC_STUDIO_IP:8765"
 [stt]
-model = "small.en"
-device = "cpu"
-compute_type = "int8"
+# Whisper on this PC's GPU (RTX 5090: small.en float16 ~1 GB VRAM). Falls back to CPU int8 automatically if CUDA fails.
+model = "small.en"                      # or "distil" (distil-large-v3), "turbo" (large-v3-turbo), "medium.en", ...
+device = "cuda"                         # cuda | cpu | auto
+compute_type = "float16"
+# cpu_compute_type = "int8"
+# Optional remote speech (adds a network hop; not recommended in combat): run python -m skibodcs.voice.server there
+# (default port 8766; 8765 belongs to `skibodcs ui`), then set  server = "http://HOST:8766"  here and in [tts].
 
 [tts]
 model = "C:/piper/en_US-lessac-medium.onnx"
