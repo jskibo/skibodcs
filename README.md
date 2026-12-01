@@ -148,8 +148,29 @@ sites destroyed = victory. Example: `skibodcs campaign new --name Iron --home Ba
 listens while a mission is running (it binds in onSimulationStart), so the FIRST mission of a session is still picked by hand;
 UNVERIFIED that net.load_mission starts a mission from the single-player GUI (documented for servers). Files outside
 Saved Games\\DCS\\Missions are refused.
-**Speech on the Mac:** `python -m skibodcs.voice.server --tts-model PATH.onnx` there; on the PC set `[stt] server` / `[tts] server`
-to `http://MAC:8765`. LAN only, no authentication. Whisper/Piper never ran in the build sandbox.
+**Speech on another machine (optional, not recommended in combat):** `python -m skibodcs.voice.server --tts-model PATH.onnx` there
+(default port 8766; 8765 is the mission-builder UI); on the PC set `[stt] server` / `[tts] server` to `http://HOST:8766`.
+LAN only, no authentication.
+
+## Studio-hybrid voice (v1.2)
+Built so no threat call waits on the network or a big model:
+* **Crisp calls never touch an LLM.** Regex fast path (`voice/router.py` FAST): bogey dope, picture, spiked, check six, declare,
+  winchester, bingo, radio check, request taxi/takeoff, inbound, JTAC checking in / ready to copy / readback / BDA, weapons free/hold,
+  cleared hot, engage (my target / nearest / bandits / ground / SEAD), break left/right, defending / cover me, rejoin, RTB, status.
+  Optional addressee prefix ("Magic, Viper 1-1, ...", "Two, ...", "Viper 1-2, ..." sets who). Calls containing a negation
+  ("don't break left") always go to the LLM.
+* **STT on this PC's GPU**: faster-whisper cuda/float16, automatic CPU int8 fallback (at load or on a CUDA/cuDNN error).
+* **TTS stays local Piper.**
+* **Free-form only -> the Studio's fast model** (`[llm] voice_model`, default alias `agent-fast`) with a hard wall-clock deadline
+  (`voice_timeout`, 2.5 s). On a miss: optional `fallback_model` on the PC's own Ollama, else the wingman says "unable, say again".
+  Mission generation uses `generate_model` with a long timeout. `api = "ollama"` (native, schema in `format`) or `"openai"`
+  (any /v1/chat/completions, e.g. the Studio proxy on :8787; response_format json_schema, auto-fallback to prompt + parse).
+  The voice app warms the voice model in the background at start.
+* `skibodcs generate` / `campaign next --llm` read `[llm]` from `--config skibodcs.toml` (`--model` / `--host` override); with no
+  toml they use the Studio defaults, never localhost.
+* **Measure on the sim PC:** `python tools/latency_bench.py --config skibodcs.toml --tts-model C:/piper/en_US-lessac-medium.onnx
+  --stt-wav ptt.wav --raw` prints transcript -> first-audio times for the fast path and the LLM path (and STT, and the bare model
+  latency with `--raw`).
 
 ## v1.0: the mission builder as a web page
 `skibodcs ui` opens http://localhost:8765 in your browser: no commands, no JSON. Tabs:

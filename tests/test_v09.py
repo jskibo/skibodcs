@@ -85,7 +85,7 @@ def test_router_new_wingman_orders_pass_through():
     w = jworld()
     for intent in ("rtb", "break_left", "break_right"):
         r = Router(FakeLLM(json.dumps({"commands": [{"domain": "wingman", "intent": intent, "who": "wingman"}]})), load_table(AF), w)
-        c = r.handle(intent).wingman[0]
+        c = r.handle(f"{intent} when able").wingman[0]    # not crisp brevity -> LLM path
         assert c["intent"] == intent and c["params"] == {"who": "wingman"}
 
 

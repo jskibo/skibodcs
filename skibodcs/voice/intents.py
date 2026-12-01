@@ -14,6 +14,9 @@ COMMS_INTENTS = {
     "jtac_readback":  "read back the nine line / ready for readback / I have the nine line",
     "jtac_bda":       "battle damage assessment / BDA / how did we do",
     "atc_inbound": "pilot wants to land / come back / inbound / low on fuel (set emergency if urgent)",
+    "declare":     "pilot asks AWACS to identify the locked target / declare / is that hostile",
+    "winchester":  "pilot reports out of weapons / winchester",
+    "bingo":       "pilot reports bingo fuel / needs the way home (AWACS gives a vector to the nearest field)",
 }
 
 # Wingman / element / flight orders. `who` selects the ship(s): flight (default), wingman (#2), element (#3+#4), 2/3/4.

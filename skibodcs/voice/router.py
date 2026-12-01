@@ -15,13 +15,51 @@ from .cockpit import AirframeTable
 from .intents import COMMS_INTENTS, SEQUENCE_INTENTS, WINGMAN_INTENTS, Command, Parsed, intent_schema
 from .state import World
 
+# Crisp brevity -> intent with NO LLM (instant, works with the Studio down). Each pattern matches the WHOLE call after
+# an optional addressee prefix ("Magic, Viper 1-1, ..." / "two, ..." / "Viper flight, ..."), see Router._fast.
+_F = lambda rx, domain, intent: (re.compile(rf"^(?:{rx})$"), (domain, intent))
 FAST = [
-    (re.compile(r"^(?:\w+,?\s+)?(?:bogey dope|bogie dope)\.?$"), ("comms", "bogey_dope")),
-    (re.compile(r"^(?:\w+,?\s+)?(?:picture|request picture)\.?$"), ("comms", "picture")),
-    (re.compile(r"^(?:\w+,?\s+)?radio check\.?$"), ("comms", "radio_check")),
-    (re.compile(r"^(?:\w+,?\s+)?weapons free\.?$"), ("wingman", "weapons_free")),
-    (re.compile(r"^(?:\w+,?\s+)?(?:weapons hold|hold fire)\.?$"), ("wingman", "weapons_hold")),
+    # AWACS
+    _F(r"(?:request |say )?bog(?:ey|ie|y) dope", "comms", "bogey_dope"),
+    _F(r"spiked?(?: [\w ]+)?", "comms", "bogey_dope"),                  # RWR spike: AWACS calls the nearest threat
+    _F(r"check (?:your |my )?six", "comms", "bogey_dope"),
+    _F(r"(?:request |say )?picture", "comms", "picture"),
+    _F(r"radio check", "comms", "radio_check"),
+    _F(r"declare(?: [\w ]+)?", "comms", "declare"),
+    _F(r"(?:i am |im )?winchester", "comms", "winchester"),
+    _F(r"(?:i am |im )?bingo(?: fuel)?", "comms", "bingo"),
+    # ATC
+    _F(r"request taxi", "comms", "atc_taxi"),
+    _F(r"(?:request (?:takeoff|departure)|ready for (?:takeoff|departure))", "comms", "atc_takeoff"),
+    _F(r"(?:inbound(?: for landing)?|request landing)", "comms", "atc_inbound"),
+    # JTAC
+    _F(r"(?:checking in|on station)", "comms", "jtac_checkin"),
+    _F(r"(?:ready to copy|ready for tasking|(?:send|request)(?: the)? (?:nine|9) line)", "comms", "jtac_nine_line"),
+    _F(r"(?:ready for readback|ready to read ?back|reading back)", "comms", "jtac_readback"),
+    _F(r"(?:request |say )?bda", "comms", "jtac_bda"),
+    # wingman / flight
+    _F(r"weapons free", "wingman", "weapons_free"),
+    _F(r"(?:weapons hold|hold fire)", "wingman", "weapons_hold"),
+    _F(r"cleared hot", "wingman", "cleared_hot"),
+    _F(r"engage (?:nearest|closest)(?: \w+)?", "wingman", "engage_nearest"),
+    _F(r"engage (?:bandits?|air(?: targets)?)", "wingman", "engage_bandits"),
+    _F(r"engage ground(?: targets)?", "wingman", "engage_ground"),
+    _F(r"(?:sead|engage (?:sams?|air defenses?|radars?)|suppress (?:sams?|air defenses?))", "wingman", "engage_sead"),
+    _F(r"(?:engage(?: my)?(?: target| lock)?|attack my target|shoot my lock)", "wingman", "engage_my_target"),
+    _F(r"break left", "wingman", "break_left"),
+    _F(r"break right", "wingman", "break_right"),
+    _F(r"(?:cover me|support me|(?:i am |im |engaged )?defensive|(?:i am |im )?defending(?: [\w ]+)?)", "wingman", "cover_me"),
+    _F(r"(?:request )?(?:rejoin|form up|join up)", "wingman", "rejoin"),
+    _F(r"(?:rtb|return to base|go home)", "wingman", "rtb"),
+    _F(r"(?:say )?(?:status|fuel state)|say fuel", "wingman", "status"),
 ]
+# Words allowed in a multi-word addressee prefix (plus the configured callsigns). A single unknown word is also accepted
+# ("Overlord, picture"). Negations never take the fast path ("don't break left" must not break).
+PREFIX_WORDS = {"flight", "element", "wingman", "lead", "dash", "tower", "ground", "awacs", "jtac", "this", "is",
+                "one", "two", "three", "four", "1", "2", "3", "4", "11", "12", "13", "14"}
+NEGATION = re.compile(r"\b(?:dont|do not|never|not|no|negative|belay|cancel|disregard|unable)\b")
+WHO_WORDS = {"two": "2", "2": "2", "12": "2", "three": "3", "3": "3", "13": "3", "four": "4", "4": "4", "14": "4",
+             "element": "element", "wingman": "wingman", "flight": "flight"}
 CONFIRM = re.compile(r"^(?:confirm|confirmed|affirm|affirmative|yes|do it|execute)\.?$")
 CANCEL = re.compile(r"^(?:cancel|negative|no|abort|disregard|belay that)\.?$")
 CONFIRM_SECONDS = 10.0
@@ -54,6 +92,10 @@ Rules:
 Context: {ctx}"""
 
 
+class LLMUnavailable(RuntimeError):
+    """Every configured LLM failed or missed its deadline for this utterance."""
+
+
 @dataclass
 class Result:
     speech: list[str] = field(default_factory=list)
@@ -62,15 +104,18 @@ class Result:
     sequence: list[str] = field(default_factory=list)      # autostart / autostop / ready_to_taxi
     checks: list[tuple[int, str]] = field(default_factory=list)   # (cockpit arg, name) to read back after sending
     abort_sequence: bool = False
-    source: str = "none"                 # fast | llm | none
+    source: str = "none"                 # fast | llm | unable | none
     notes: list[str] = field(default_factory=list)
 
 
 class Router:
     def __init__(self, llm: LLM | None, table: AirframeTable, world: World,
                  callsign: str = "Viper 1-1", awacs: str = "Magic", wingman: str = "Viper 1-2",
-                 index: ctl.ControlIndex | None = None, clock=time.time, jtac: str = "Axeman"):
+                 index: ctl.ControlIndex | None = None, clock=time.time, jtac: str = "Axeman",
+                 fallback_llm: LLM | None = None):
         self.llm, self.table, self.world = llm, table, world
+        self.fallback_llm = fallback_llm          # optional small local model, tried only if the main LLM fails/times out
+        self._prefix_ok = PREFIX_WORDS | {w for n in (callsign, awacs, wingman, jtac) for w in self._norm(n).replace(",", " ").split()}
         self.callsign, self.awacs, self.wingman, self.jtac = callsign, awacs, wingman, jtac
         self.index, self.clock = index, clock
         self._seq = 0
@@ -83,13 +128,31 @@ class Router:
     # -- parse
     @staticmethod
     def _norm(text: str) -> str:
-        return re.sub(r"[^\w\s,.]", "", text.lower()).strip()
+        return re.sub(r"[^\w\s,.]", "", text.lower().replace("-", " ")).strip()
+
+    def _who(self, prefix: list[str]) -> str:
+        """Which ship a prefixed wingman call addresses: 'two' / 'Viper 1-2' -> 2 or wingman, 'element', 'flight'."""
+        wing = self._norm(self.wingman).split()
+        if prefix and prefix[-len(wing):] == wing:
+            return "wingman"
+        for w in reversed(prefix):
+            if w in WHO_WORDS:
+                return WHO_WORDS[w]
+        return ""
 
     def _fast(self, text: str) -> Parsed | None:
         t = self._norm(text)
-        for rx, (domain, intent) in FAST:
-            if rx.match(t):
-                return Parsed(commands=[Command(domain=domain, intent=intent)])
+        if NEGATION.search(t):
+            return None
+        words = [w for w in re.sub(r"[,.]", " ", t).split()]
+        for i in range(0, min(len(words), 6)):
+            pre, body = words[:i], " ".join(words[i:])
+            if i > 1 and not all(w in self._prefix_ok for w in pre):
+                break
+            for rx, (domain, intent) in FAST:
+                if rx.match(body):
+                    who = self._who(pre) if domain == "wingman" else ""
+                    return Parsed(commands=[Command(domain=domain, intent=intent, who=who)])
         return None
 
     def _context(self) -> str:
@@ -119,11 +182,21 @@ class Router:
             cockpit=cockpit or "- (none)", controls="\n".join(lines) or "- (none)", ctx=self._context())
         schema = intent_schema(self.table.action_names(), self.table.all_values(),
                                [c.id for c in short], [p for c in short for p in c.positions])
-        out = self.llm.chat([{"role": "system", "content": sys_msg}, {"role": "user", "content": text}], schema)
-        try:
-            return Parsed.model_validate_json(out)
-        except Exception:                                    # noqa: BLE001
-            return None
+        msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": text}]
+        errors = []
+        for llm in (self.llm, self.fallback_llm):
+            if llm is None:
+                continue
+            try:
+                out = llm.chat(msgs, schema)
+            except Exception as e:                           # noqa: BLE001 - timeout, connection refused, HTTP error...
+                errors.append(f"{type(e).__name__}: {e}")
+                continue
+            try:
+                return Parsed.model_validate_json(out)
+            except Exception:                                # noqa: BLE001
+                return None
+        raise LLMUnavailable("; ".join(errors))
 
     # -- execute
     def handle(self, transcript: str) -> Result:
@@ -163,7 +236,13 @@ class Router:
         parsed = self._fast(text)
         r.source = "fast" if parsed else "llm"
         if parsed is None:
-            parsed = self._llm(text)
+            try:
+                parsed = self._llm(text)
+            except LLMUnavailable as e:                      # missed the latency budget / Studio down: never hang the pilot
+                r.source = "unable"
+                r.speech.append(f"{bv.callsign_speech(self.wingman)}, unable, say again.")
+                r.notes.append(f"LLM unavailable: {e}")
+                return r
             if parsed is None:
                 r.source, r.notes = "none", ["could not parse model output"]
                 return r
@@ -187,7 +266,10 @@ class Router:
                  "radio_check": lambda: comms.radio_check(self.callsign, ctrl),
                  "atc_taxi": lambda: comms.atc_taxi(w, self.callsign),
                  "atc_takeoff": lambda: comms.atc_takeoff(w, self.callsign),
-                 "atc_inbound": lambda: comms.atc_inbound(w, self.callsign, c.emergency)}.get(c.intent)
+                 "atc_inbound": lambda: comms.atc_inbound(w, self.callsign, c.emergency),
+                 "declare": lambda: comms.declare(w, self.callsign, ctrl),
+                 "winchester": lambda: comms.winchester(self.callsign, ctrl),
+                 "bingo": lambda: comms.bingo(w, self.callsign, ctrl)}.get(c.intent)
             if h:
                 r.speech.append(h())
             else:

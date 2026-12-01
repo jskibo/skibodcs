@@ -5,6 +5,21 @@ from .validate import validate
 from .compile import compile_scenario
 
 
+def load_config(path: str | None) -> dict:
+    """skibodcs.toml if it exists, else {} (then the Studio defaults in llm.DEFAULTS apply, never localhost)."""
+    import tomllib
+    p = Path(path) if path else None
+    return tomllib.loads(p.read_text()) if p and p.exists() else {}
+
+
+def _generate_llm(a):
+    from .llm import llm_config, make_llm
+    cfg = load_config(getattr(a, "config", None))
+    lc = llm_config(cfg)
+    print(f"LLM: {lc['api']} {a.host or lc['host']} model {a.model or lc['generate_model']}", file=sys.stderr)
+    return make_llm(cfg, "generate", model=a.model, host=a.host)
+
+
 def main(argv=None):
     import logging
     # pydcs logs a full traceback for every third-party livery file it cannot parse (harmless, dozens per run)
@@ -19,7 +34,8 @@ def main(argv=None):
     e.add_argument("theater")
     g = sub.add_parser("generate", help="LLM request -> validated spec -> .miz")
     g.add_argument("request"); g.add_argument("--theater", default="Caucasus")
-    g.add_argument("--model", default="qwen3:30b-a3b"); g.add_argument("--host", default="http://localhost:11434")
+    g.add_argument("--config", default="skibodcs.toml", help="reads [llm] (host, generate_model) from here")
+    g.add_argument("--model", help="override [llm] generate_model"); g.add_argument("--host", help="override [llm] host")
     g.add_argument("--out", default="out/generated.miz"); g.add_argument("--id", default="scn_0001")
     for name in ("install", "uninstall"):
         x = sub.add_parser(name, help=f"{name} the DCS Lua files (Hook, mission module, Export.lua block)")
@@ -36,7 +52,8 @@ def main(argv=None):
     cp.add_argument("--request", default="", help="with --llm: what you want from the next sortie, in plain words")
     cp.add_argument("--task", choices=["SEAD", "CAS", "STRIKE", "CAP"], help="steer the next sortie's task")
     cp.add_argument("--llm", action="store_true", help="plan with the local LLM instead of the built-in generator")
-    cp.add_argument("--model", default="qwen3:30b-a3b"); cp.add_argument("--host", default="http://localhost:11434")
+    cp.add_argument("--config", default="skibodcs.toml", help="reads [llm] (host, generate_model) from here")
+    cp.add_argument("--model", help="override [llm] generate_model"); cp.add_argument("--host", help="override [llm] host")
     ui = sub.add_parser("ui", help="open the mission builder in your browser (forms instead of commands)")
     ui.add_argument("--port", type=int, default=8765); ui.add_argument("--config", default="skibodcs.toml")
     ui.add_argument("--dcs-dir"); ui.add_argument("--lan", action="store_true", help="listen on the network (anyone on your LAN can use it)")
@@ -139,8 +156,7 @@ def main(argv=None):
         if a.action == "next":
             llm = None
             if a.llm:
-                from .llm import OllamaClient
-                llm = OllamaClient(a.model, a.host)
+                llm = _generate_llm(a)
             res = cg.build_sortie(camp, a.out, dcs_dir, llm, steer={"task": a.task} if a.task else None, request=a.request)
             if a.launch and res.get("deployed_miz"):
                 from .voice.link import HookClient
@@ -217,9 +233,8 @@ def main(argv=None):
     if a.cmd == "catalog":
         print(json.dumps(catalog.catalog_dump(a.theater), indent=2)); return 0
     if a.cmd == "generate":
-        from .llm import OllamaClient
         from .generate import generate_scenario
-        sc, log = generate_scenario(OllamaClient(a.model, a.host), a.request, a.theater, a.id)
+        sc, log = generate_scenario(_generate_llm(a), a.request, a.theater, a.id)
         print(*log, sep="\n")
         for w in compile_scenario(sc, a.out):
             print("  note:", w)
