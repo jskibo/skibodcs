@@ -240,7 +240,7 @@ async function loadOptions(theater) {
   $("n_home").value = OPT.airbases.includes(keep.n_home) ? keep.n_home : $("start_airbase").value;
   if (!$("date").value) $("date").value = OPT.defaults.date;
   $("dcsdir").textContent = OPT.dcs_dir ? "DCS: " + OPT.dcs_dir : "No DCS folder found: preview only";
-  $("aiHint").textContent = OPT.ollama ? $("aiHint").textContent : "The AI is not set up yet: add the [ollama] section to skibodcs.toml.";
+  $("aiHint").textContent = OPT.ollama ? $("aiHint").textContent : "The AI is not set up yet: add the [llm] section to skibodcs.toml.";
 }
 $("theater").onchange = () => loadOptions($("theater").value);
 $("n_theater").onchange = () => loadOptions($("n_theater").value);

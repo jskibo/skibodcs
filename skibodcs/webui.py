@@ -47,11 +47,10 @@ class App:
 
     # ---------- dependencies
     def _default_llm(self):
-        o = self.cfg.get("ollama")
-        if not o:
-            raise UserError("The AI is not configured: add an [ollama] section (host, model) to skibodcs.toml.")
-        from .llm import OllamaClient
-        return OllamaClient(o["model"], o["host"])
+        from .llm import configured, make_llm
+        if not configured(self.cfg):
+            raise UserError("The AI is not configured: add an [llm] section (api, host, generate_model) to skibodcs.toml.")
+        return make_llm(self.cfg, "generate")
 
     def _default_hook(self):
         from .voice.link import HookClient
@@ -97,7 +96,7 @@ class App:
     # ---------- API
     def api_options(self, q):
         th = (q.get("theater") or ["Caucasus"])[0]
-        return {**builder.options(th), "defaults": builder.DEFAULTS, "ollama": bool(self.cfg.get("ollama")),
+        return {**builder.options(th), "defaults": builder.DEFAULTS, "ollama": bool(self.cfg.get("ollama") or self.cfg.get("llm")),
                 "dcs_dir": str(self.dcs_dir) if self.dcs_dir else None}
 
     def api_status(self, q):
