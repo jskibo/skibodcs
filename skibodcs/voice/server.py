@@ -1,9 +1,11 @@
 """Optional speech server for the Mac Studio: Whisper + Piper behind two HTTP endpoints, so the sim PC spends no CPU on speech.
-  python -m skibodcs.voice.server --port 8765 --stt-model small.en --tts-model /path/en_US-lessac-medium.onnx
+  python -m skibodcs.voice.server --port 8766 --stt-model small.en --tts-model /path/en_US-lessac-medium.onnx
 POST /stt  body = WAV bytes            -> {"text": "..."}
 POST /tts  body = {"text": "..."}      -> WAV bytes
 GET  /health                           -> {"ok": true}
 LAN only, no authentication: bind to the LAN address, never expose it to the internet.
+Default port 8766 (the mission-builder UI, `skibodcs ui`, owns 8765). Change it with --port and point
+[stt] server / [tts] server at the same port.
 UNVERIFIED: the real Whisper/Piper backends never ran in the build sandbox (tests use fakes)."""
 from __future__ import annotations
 import argparse
@@ -12,7 +14,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-def make_server(stt, tts, host: str = "0.0.0.0", port: int = 8765) -> ThreadingHTTPServer:
+SPEECH_PORT = 8766
+
+
+def make_server(stt, tts, host: str = "0.0.0.0", port: int = SPEECH_PORT) -> ThreadingHTTPServer:
     lock = threading.Lock()                        # one model call at a time; Whisper/Piper are not guaranteed thread-safe
 
     class H(BaseHTTPRequestHandler):
@@ -52,9 +57,9 @@ def make_server(stt, tts, host: str = "0.0.0.0", port: int = 8765) -> ThreadingH
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="0.0.0.0"); ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--stt-model", default="small.en"); ap.add_argument("--stt-device", default="cpu")
-    ap.add_argument("--stt-compute", default="int8"); ap.add_argument("--tts-model", required=True)
+    ap.add_argument("--host", default="0.0.0.0"); ap.add_argument("--port", type=int, default=SPEECH_PORT)
+    ap.add_argument("--stt-model", default="small.en"); ap.add_argument("--stt-device", default="auto")
+    ap.add_argument("--stt-compute", default="float16"); ap.add_argument("--tts-model", required=True)
     a = ap.parse_args(argv)
     from .audio import FasterWhisperSTT, PiperTTS
     srv = make_server(FasterWhisperSTT(a.stt_model, a.stt_device, a.stt_compute), PiperTTS(a.tts_model), a.host, a.port)

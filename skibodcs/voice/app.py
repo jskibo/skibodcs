@@ -6,7 +6,7 @@ import argparse
 import tomllib
 from pathlib import Path
 
-from ..llm import OllamaClient
+from .. import llm as llmmod
 from .cockpit import load_table
 from .link import DCSLink, HookClient, HookStatus
 from .router import Router
@@ -17,13 +17,22 @@ GEAR_ALIASES = {"gear": ["landing gear", "wheels", "undercarriage"], "hook": ["t
                 "master_arm": ["master arm", "weapons arm"]}
 
 
+STT_KEYS = ("model", "device", "compute_type", "cpu_compute_type", "beam_size", "warmup")
+
+
+def stt_kwargs(stt_cfg: dict) -> dict:
+    return {k: v for k, v in stt_cfg.items() if k in STT_KEYS}
+
+
 def build(cfg: dict):
     world = World(magvar_east=cfg.get("magvar_east", 0.0))
     if "theater" in cfg:
         from .theater import load_theater
         load_theater(world, cfg["theater"], cfg.get("wind_from"))
     table = load_table(cfg["airframe_table"])
-    llm = OllamaClient(cfg["ollama"]["model"], cfg["ollama"]["host"]) if "ollama" in cfg else None
+    # Free-form speech -> the Studio's fast model under a hard deadline ([llm] voice_timeout); optional local fallback.
+    llm = llmmod.make_llm(cfg, "voice") if llmmod.configured(cfg) else None
+    fallback = llmmod.make_fallback_llm(cfg) if llm else None
     index = None
     if cfg.get("controls_file") and Path(cfg["controls_file"]).exists():
         from .. import controls as cl
@@ -31,7 +40,7 @@ def build(cfg: dict):
         index = cl.ControlIndex(cs, crew=cfg.get("crew", ""))
         index.merge_curated(table, GEAR_ALIASES)
     router = Router(llm, table, world, cfg.get("callsign", "Viper 1-1"), cfg.get("awacs", "Magic"),
-                    cfg.get("wingman", "Viper 1-2"), index=index, jtac=cfg.get("jtac", "Axeman"))
+                    cfg.get("wingman", "Viper 1-2"), index=index, jtac=cfg.get("jtac", "Axeman"), fallback_llm=fallback)
     return world, router
 
 
@@ -42,6 +51,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg = tomllib.loads(Path(a.config).read_text())
     world, router = build(cfg)
+    if router.llm is not None:                                    # load the Studio's voice model in the background
+        import threading
+        threading.Thread(target=llmmod.warm_up, args=(router.llm,), daemon=True).start()
     link = DCSLink(world, cfg.get("telemetry_port", 14501), cfg.get("command_port", 14500))
     link.start()
     hook = HookClient(port=cfg.get("hook_command_port", 14510))
@@ -103,8 +115,9 @@ def main(argv=None):
 
     from .audio import FasterWhisperSTT, PiperTTS, PTTRecorder, RemoteSTT, RemoteTTS, play_wav, radio_fx
     stt_cfg, tts_cfg = dict(cfg.get("stt", {})), dict(cfg.get("tts", {}))
-    # [stt] server = "http://MAC:8765" / [tts] server = "http://MAC:8765" -> speech runs on the Mac (voice/server.py)
-    stt = RemoteSTT(stt_cfg["server"]) if stt_cfg.get("server") else FasterWhisperSTT(**stt_cfg)
+    # Default: Whisper on this PC's GPU (CPU int8 fallback) + local Piper. Optional: [stt]/[tts] server = "http://HOST:8766"
+    # runs speech on another machine (voice/server.py) - adds a network hop, not recommended in combat.
+    stt = RemoteSTT(stt_cfg["server"]) if stt_cfg.get("server") else FasterWhisperSTT(**stt_kwargs(stt_cfg))
     tts = RemoteTTS(tts_cfg["server"]) if tts_cfg.get("server") else PiperTTS(tts_cfg["model"])
     ptt = PTTRecorder(**cfg.get("ptt", {}))
     while True:

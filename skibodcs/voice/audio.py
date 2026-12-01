@@ -15,16 +15,61 @@ class TTS(Protocol):
     def synthesize(self, text: str) -> bytes: ...          # returns WAV bytes
 
 
+# Short names accepted for [stt] model (anything else is passed to faster-whisper as-is: a size or a local path).
+WHISPER_ALIASES = {"distil": "distil-large-v3", "distil-small": "distil-small.en", "turbo": "large-v3-turbo"}
+_GPU_ERR = ("cuda", "cudnn", "cublas", "gpu", "out of memory", "ctranslate2")
+
+
+def _silence_wav(seconds: float = 0.5, sr: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as o:
+        o.setnchannels(1); o.setsampwidth(2); o.setframerate(sr); o.writeframes(b"\0\0" * int(sr * seconds))
+    return buf.getvalue()
+
+
 class FasterWhisperSTT:
-    """CPU int8 by default: small, no VRAM contention with DCS. Use device='cuda' to move it."""
-    def __init__(self, model: str = "small.en", device: str = "cpu", compute_type: str = "int8"):
-        from faster_whisper import WhisperModel
-        self.m = WhisperModel(model, device=device, compute_type=compute_type)
+    """Whisper on the sim PC's GPU by default (RTX 5090: small.en float16 needs ~1 GB VRAM, ~0.2 s per short call).
+    If CUDA is not usable (no NVIDIA driver, missing cuDNN/cuBLAS DLLs, out of VRAM) it falls back to CPU int8 on its own,
+    at load time or on the first failing transcription, and keeps working. device: cuda | cpu | auto."""
+    def __init__(self, model: str = "small.en", device: str = "cuda", compute_type: str = "float16",
+                 cpu_compute_type: str = "int8", beam_size: int = 1, warmup: bool = True, loader=None):
+        self.model_name = WHISPER_ALIASES.get(model, model)
+        self.cpu_compute_type, self.beam_size = cpu_compute_type, beam_size
+        if loader is None:
+            from faster_whisper import WhisperModel
+            loader = WhisperModel
+        self._loader = loader
+        self.fallback_reason = ""
+        if device in ("cuda", "auto"):
+            try:
+                self.m = loader(self.model_name, device="cuda", compute_type=compute_type if device == "cuda" else "float16")
+                self.device, self.compute_type = "cuda", compute_type
+                if warmup:
+                    self._run(_silence_wav(), vad=False)          # loads the CUDA kernels now, not on the first radio call
+            except Exception as e:                                # noqa: BLE001
+                self._to_cpu(e)
+        else:
+            self.m = loader(self.model_name, device=device, compute_type=compute_type)
+            self.device, self.compute_type = device, compute_type
+
+    def _to_cpu(self, err: Exception):
+        self.fallback_reason = f"{type(err).__name__}: {err}"[:300]
+        print(f"[stt] CUDA unavailable ({self.fallback_reason}); using CPU {self.cpu_compute_type}")
+        self.m = self._loader(self.model_name, device="cpu", compute_type=self.cpu_compute_type)
+        self.device, self.compute_type = "cpu", self.cpu_compute_type
+
+    def _run(self, wav: bytes, vad: bool = True) -> str:
+        segs, _ = self.m.transcribe(io.BytesIO(wav), language="en", beam_size=self.beam_size, vad_filter=vad)
+        return " ".join(s.text for s in segs).strip()            # segments are lazy: decoding happens here
 
     def transcribe(self, wav: bytes) -> str:
-        segs, _ = self.m.transcribe(io.BytesIO(wav), language="en", beam_size=1,
-                                    vad_filter=True)
-        return " ".join(s.text for s in segs).strip()
+        try:
+            return self._run(wav)
+        except Exception as e:                                    # noqa: BLE001
+            if self.device != "cuda" or not any(k in str(e).lower() for k in _GPU_ERR):
+                raise
+            self._to_cpu(e)
+            return self._run(wav)
 
 
 class PiperTTS:
