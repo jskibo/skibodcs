@@ -103,3 +103,29 @@ def atc_takeoff(w: World, me: str) -> str:
         return f"{bv.callsign_speech(me)}, no airfield in range."
     _, rwy = active_runway(af, w.wind_from)
     return f"{bv.callsign_speech(me)}, {af.name} tower, runway {bv.digits(rwy)}, cleared for takeoff."
+
+
+def declare(w: World, me: str, ctrl: str = "Magic") -> str:
+    """ID of the target locked in the cockpit, from the sim's coalition data (never guessed)."""
+    cs = bv.callsign_speech(me)
+    if not w.own.lock_id:
+        return f"{cs}, {ctrl}, unable, no lock, say again with a target locked."
+    c = next((c for c in w.contacts if c.id == w.own.lock_id), None)
+    if c is None:
+        return f"{cs}, {ctrl}, unable, no track on your lock."
+    word = "friendly" if c.coalition == w.own_side else "neutral" if c.coalition == "neutral" else ("hostile" if c.is_air else "hostile, ground")
+    return f"{cs}, {ctrl}, {word}."
+
+
+def winchester(me: str, ctrl: str = "Magic") -> str:
+    return f"{bv.callsign_speech(me)}, {ctrl}, copy winchester."
+
+
+def bingo(w: World, me: str, ctrl: str = "Magic") -> str:
+    cs = bv.callsign_speech(me)
+    af = nearest_airfield(w)
+    if not af:
+        return f"{cs}, {ctrl}, copy bingo, no airfield known."
+    o = w.own
+    brg = _mag_bearing(w, o.lat, o.lon, af.lat, af.lon)
+    return f"{cs}, {ctrl}, copy bingo, {af.name} {bv.heading3(brg)}, {bv.miles(distance_nm(o.lat, o.lon, af.lat, af.lon))}."
